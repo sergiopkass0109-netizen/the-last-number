@@ -760,9 +760,88 @@ fieldset {
   color: var(--ink);
 }
 
+.list-head {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-height: 36px;
+  margin: 0 0 4px;
+}
+
+.list-head h3 {
+  margin: 0;
+}
+
+.list-aside {
+  flex: 1;
+  min-width: 0;
+  padding-left: 8px;
+  font: 500 11px/1.3 var(--font-num);
+  color: var(--muted);
+}
+
+.btn.quiet {
+  padding: 6px 8px;
+  border-color: transparent;
+  background: none;
+  color: var(--muted);
+  font-size: 13.5px;
+}
+
+.btn.quiet:hover:not(:disabled) {
+  border-color: transparent;
+  color: var(--ink);
+}
+
+.btn.icon {
+  flex: none;
+  width: 36px;
+  padding: 0;
+  color: var(--muted);
+  font: 400 20px/1 var(--font-body);
+}
+
+.btn.icon:hover:not(:disabled) {
+  color: var(--ink);
+}
+
+.btn.danger {
+  border-color: var(--warn);
+  color: var(--warn);
+}
+
+.list-ask {
+  display: grid;
+  gap: 8px;
+  margin: 0 0 6px;
+  padding: 10px 12px;
+  border: 1px dashed var(--line);
+  border-radius: 9px;
+}
+
+.list-ask p {
+  margin: 0;
+  color: var(--ink);
+}
+
+.list-ask-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
 .games {
   display: grid;
   gap: 6px;
+}
+
+.games li.asking {
+  flex-wrap: wrap;
+  border-style: dashed;
+}
+
+.games li.asking .g-text {
+  flex: 1 1 150px;
 }
 
 .games li {
@@ -1407,6 +1486,12 @@ var copied = false;
 var copiedTimer = 0;
 var lobby = [];
 var lobbyState = "loading";
+var shelf = { hide: false, off: {} };
+var shelfReady = false;
+var shelfLocal = false;
+var shelfSaving = false;
+var shelfDirty = false;
+var ask = null;
 var pinned = null;
 var hovered = null;
 var flash = null;
@@ -2410,6 +2495,7 @@ function lobbyRows() {
     const fromHere = g.seats.some((s) => s && s.key === me.key);
     const here = id === onlineId;
     const dims = `${g.size}×${g.size}`;
+    if (!link && !here && shelf.off[id] >= g.round) continue;
     if (seats.length && (fromHere || g.status !== "waiting")) {
       if (link && !here && now - g.updated > 14 * DAY) continue;
       if (g.status === "done" && !here && now - g.updated > DAY) continue;
@@ -2426,13 +2512,23 @@ function lobbyRows() {
         else if (g.status === "done") state = seats.includes(g.winner) ? "you won" : "you lost";
         else state = seats.includes(g.turn) ? "your turn" : "their turn";
       }
-      mine.push({ id, who, meta: `${dims} · ${state}`, act: here ? "" : "open", text: "Open", due: state === "your turn" });
+      mine.push({ id, who, meta: `${dims} · ${state}`, act: here ? "" : "open", text: "Open", due: state === "your turn", kind: g.status });
     } else if (g.status === "waiting" && g.seats[0] && !g.seats[1] && now - g.updated < 3 * DAY) {
       const who = seats.length ? OTHER_DEVICE : g.seats[0].uid && names.get(g.seats[0].uid) || "Someone";
       open.push({ id, who, meta: `${dims} · waiting for an opponent`, act: here ? "" : "join", text: "Join" });
     }
   }
-  return link ? { mine: mine.slice(0, 6) } : { open: open.slice(0, 8), mine: mine.slice(0, 6) };
+  const shown2 = mine.slice(0, 6);
+  const tools = {
+    ready: shelfReady,
+    hidden: shelf.hide,
+    busy,
+    due: shown2.filter((row) => row.due).length,
+    done: mine.filter((row) => row.kind === "done").length,
+    live: mine.filter((row) => row.kind !== "done").length,
+    ask: ask && !shelf.hide && shown2.length && (ask.kind === "clear" || shown2.some((row) => row.id === ask.id)) ? { ...ask } : null
+  };
+  return link ? { mine: shown2, all: mine, tools } : { open: open.slice(0, 8), mine: shown2, all: mine, tools };
 }
 function nudge(model) {
   if (onlineId || wantId || !model || !model.mine) return null;
@@ -2468,12 +2564,15 @@ function renderLobby() {
   else if (lobbyState === "dead") model = { message: "The list of games stopped updating. Reload the page to see it again." };
   else model = lobbyRows();
   const blocked = busy || canWrite === false;
+  if (ask && !(model.tools && model.tools.ask)) ask = null;
   const sig = JSON.stringify([model, blocked, onlineId, wantId]);
   if (sig === lobbySig) return;
   lobbySig = sig;
   renderNudge(model, blocked);
   const focus = box.contains(document.activeElement) ? document.activeElement : null;
-  const focusKey = focus && focus.dataset.act ? focus.dataset.act + ":" + focus.dataset.id : null;
+  let focusKey = focus && focus.dataset.act ? focus.dataset.act + ":" + focus.dataset.id : null;
+  if (focusKey && focusNext) focusKey = focusNext;
+  focusNext = null;
   const parts = [];
   if (model.message) parts.push(el("p", "", model.message));
   if (model.open) {
@@ -2484,8 +2583,13 @@ function renderLobby() {
     parts.push(section);
   }
   if (model.mine && model.mine.length) {
+    const tools = model.tools;
     const section = el("div");
-    section.append(el("h3", "", "Your games"), gameList(model.mine, false));
+    section.append(listHead(model.mine.length, tools));
+    if (!tools.hidden) {
+      if (tools.ask && tools.ask.kind === "clear") section.append(clearQuestion(tools));
+      section.append(gameList(model.mine, false, tools));
+    }
     parts.push(section);
   }
   box.replaceChildren(...parts);
@@ -2497,11 +2601,59 @@ function renderLobby() {
   for (const { g } of lobby) for (const s of g.seats) if (s && s.uid) ids.push(s.uid);
   resolveNames(ids);
 }
-function gameList(rows, blocked) {
+function listButton(act, text, cls = "btn small", id) {
+  const b = el("button", cls, text);
+  b.type = "button";
+  b.dataset.act = act;
+  if (id) b.dataset.id = id;
+  return b;
+}
+function listHead(count, tools) {
+  const head = el("div", "list-head");
+  let aside = "";
+  if (tools.hidden) aside = `${count} hidden` + (tools.due ? ` · your turn in ${tools.due}` : "");
+  head.append(el("h3", "", "Your games"), el("span", "list-aside", aside));
+  if (tools.ready) {
+    if (!tools.hidden) {
+      const clear = listButton("clear", "Clear list", "btn small quiet");
+      clear.disabled = tools.busy;
+      head.append(clear);
+    }
+    head.append(listButton(tools.hidden ? "show" : "hide", tools.hidden ? "Show" : "Hide", "btn small quiet"));
+  }
+  return head;
+}
+function clearQuestion(tools) {
+  const box = el("div", "list-ask");
+  const buttons = el("div", "list-ask-actions");
+  if (tools.done) {
+    box.append(el("p", "", "Clear which games from your list?"));
+    buttons.append(
+      listButton("clear-done", "Finished games"),
+      listButton("clear-all", "All games", "btn small danger"),
+      listButton("no", "Cancel")
+    );
+  } else {
+    box.append(el("p", "", tools.live === 1 ? "This game is not finished. Remove it anyway?" : "None of these games is finished. Remove them all?"));
+    buttons.append(listButton("clear-all", "Remove", "btn small danger"), listButton("no", "Keep"));
+  }
+  box.append(buttons);
+  return box;
+}
+function gameList(rows, blocked, tools) {
   const ul = el("ul", "games");
   for (const row of rows) {
     const li = el("li");
     const text = el("span", "g-text");
+    if (tools && tools.ask && tools.ask.kind === "remove" && tools.ask.id === row.id) {
+      let why = "It is not finished.";
+      if (row.kind === "waiting") why = link ? "Its invite link will stop working." : "Nobody will be able to join it.";
+      text.append(el("span", "g-who", "Remove this game?"), el("span", "g-meta", why));
+      li.className = "asking";
+      li.append(text, listButton("remove-yes", "Remove", "btn small danger", row.id), listButton("no", "Keep", "btn small", row.id));
+      ul.append(li);
+      continue;
+    }
     text.append(el("span", "g-who", row.who), el("span", "g-meta", row.meta));
     li.append(text);
     if (row.act) {
@@ -2514,15 +2666,180 @@ function gameList(rows, blocked) {
     } else {
       li.append(el("span", "g-here", "On screen"));
     }
+    if (tools && tools.ready) {
+      const x = listButton("remove", "×", "btn small icon", row.id);
+      x.setAttribute("aria-label", `Remove the game ${row.who} from your list`);
+      x.title = "Remove from your list";
+      x.disabled = tools.busy;
+      li.append(x);
+    }
     ul.append(li);
   }
   return ul;
 }
+var focusNext = null;
 function gameButton(e) {
   const b = e.target.closest("button[data-act]");
   if (!b || !(db || link)) return;
-  if (b.dataset.act === "open") openOnline(b.dataset.id);
-  else if (b.dataset.act === "join" && db) joinGame(b.dataset.id);
+  const act = b.dataset.act;
+  const id = b.dataset.id;
+  if (act === "open") openOnline(id);
+  else if (act === "join" && db) joinGame(id);
+  else if (act === "hide" || act === "show") foldList(act === "hide");
+  else if (act === "remove") askRemove(id);
+  else if (act === "remove-yes") removeGames([id]);
+  else if (act === "clear") askClear();
+  else if (act === "clear-done") clearGames(false);
+  else if (act === "clear-all") clearGames(true);
+  else if (act === "no") {
+    focusNext = id ? "remove:" + id : "clear:undefined";
+    ask = null;
+    renderLobby();
+  }
+}
+function foldList(hide) {
+  shelf.hide = hide;
+  ask = null;
+  focusNext = (hide ? "show" : "hide") + ":undefined";
+  keepShelf();
+  renderLobby();
+}
+function askRemove(id) {
+  const row = lobby.find((r) => r.id === id);
+  if (!row) return;
+  if (row.g.status === "done") {
+    removeGames([id]);
+    return;
+  }
+  ask = { kind: "remove", id };
+  focusNext = "no:" + id;
+  renderLobby();
+}
+function askClear() {
+  const rows = lobbyRows().all;
+  if (!rows.some((row) => row.kind !== "done")) {
+    clearGames(false);
+    return;
+  }
+  ask = { kind: "clear" };
+  focusNext = "no:undefined";
+  renderLobby();
+}
+function clearGames(all) {
+  let ids;
+  if (link) {
+    ids = all ? Object.keys(linkStore.all()) : lobby.filter(({ g }) => g.status === "done").map((row) => row.id);
+  } else {
+    ids = lobbyRows().all.filter((row) => all || row.kind === "done").map((row) => row.id);
+  }
+  removeGames(ids);
+}
+function removeGames(ids) {
+  ask = null;
+  const onScreen = !!onlineId && ids.includes(onlineId);
+  if (link) {
+    if (onScreen) closeGame();
+    linkStore.drop(...ids);
+    listLinkGames();
+    if (onScreen) goLocal();
+    return;
+  }
+  const unjoined = [];
+  for (const id of ids) {
+    const row = lobby.find((r) => r.id === id);
+    if (!row) continue;
+    if (row.g.status === "waiting" && !row.g.seats[1]) unjoined.push(id);
+    else shelf.off[id] = row.g.round;
+  }
+  const marked = Object.keys(shelf.off);
+  if (marked.length > 80 && lobbyState === "ready") {
+    const listed = new Set(lobby.map((r) => r.id));
+    for (const id of marked) if (!listed.has(id)) delete shelf.off[id];
+  }
+  keepShelf();
+  if (onScreen && !unjoined.includes(onlineId)) goLocal();
+  else renderLobby();
+  if (unjoined.length) deleteUnjoined(unjoined);
+}
+async function deleteUnjoined(ids) {
+  for (const id of ids) {
+    if (id === onlineId) {
+      await cancelGame();
+      continue;
+    }
+    try {
+      await attempt(() => gameRef(id).delete());
+    } catch (e) {
+      fail(e);
+      break;
+    }
+  }
+  renderLobby();
+}
+function takeShelf(d) {
+  const o = d && typeof d === "object" ? d : {};
+  shelf.hide = o.hide === true;
+  shelf.off = {};
+  if (o.off && typeof o.off === "object" && !Array.isArray(o.off)) {
+    for (const id of Object.keys(o.off).slice(0, 200)) {
+      if (/^[a-z0-9]{4,12}$/.test(id) && Number.isInteger(o.off[id]) && o.off[id] > 0) shelf.off[id] = o.off[id];
+    }
+  }
+}
+function shelfRef() {
+  return db && me.uid && canWrite !== false && !shelfLocal ? db.doc("data/users/" + me.uid + "/list") : null;
+}
+function keepShelf() {
+  keep.set("lasttap.list", JSON.stringify(shelf));
+  const ref = shelfRef();
+  if (!ref) return;
+  if (shelfSaving) {
+    shelfDirty = true;
+    return;
+  }
+  shelfSaving = true;
+  (async () => {
+    try {
+      do {
+        shelfDirty = false;
+        const doc = { hide: shelf.hide, off: { ...shelf.off }, updated: Date.now() };
+        await attempt(() => ref.set(doc));
+      } while (shelfDirty);
+    } catch {
+      shelfLocal = true;
+    } finally {
+      shelfSaving = false;
+    }
+  })();
+}
+function watchShelf() {
+  const ref = shelfRef();
+  if (!ref) {
+    shelfReady = true;
+    return;
+  }
+  let stop = null;
+  const local = () => {
+    if (shelfReady) return;
+    shelfLocal = true;
+    shelfReady = true;
+    if (stop) stop();
+    renderLobby();
+  };
+  const giveUp = setTimeout(local, 1e4);
+  stop = ref.onSnapshot((snap) => {
+    if (shelfLocal || shelfSaving) return;
+    const cached = !!(snap.metadata && snap.metadata.fromCache);
+    if (snap.exists) takeShelf(snap.data());
+    if (!cached) {
+      clearTimeout(giveUp);
+      shelfReady = true;
+    }
+    renderLobby();
+  }, () => {
+    clearTimeout(giveUp);
+    local();
+  });
 }
 function openOnline(id) {
   if (link) openLink2(id);
@@ -2550,9 +2867,9 @@ var linkStore = {
     for (const old of newest.slice(12)) delete all[old];
     keep.set("lasttap.links", JSON.stringify(all));
   },
-  drop(code) {
+  drop(...codes) {
     const all = this.all();
-    delete all[code];
+    for (const code of codes) delete all[code];
     keep.set("lasttap.links", JSON.stringify(all));
   }
 };
@@ -2767,6 +3084,7 @@ async function connect() {
     if (mod && !inClaude()) {
       link = mod;
       online = "none";
+      shelfReady = true;
       listLinkGames();
       if (wantId) openLink2(wantId);
       else renderChrome();
@@ -2797,6 +3115,7 @@ async function connect() {
   db = d || null;
   online = db ? "ready" : "none";
   if (db) {
+    watchShelf();
     watchLobby();
     if (wantId) openGame(wantId);
   } else if (wantId) {
@@ -2819,6 +3138,10 @@ function start(saved) {
   const confirm = typeof s.confirm === "boolean" ? s.confirm : keep.get("lasttap.confirm");
   if (confirm === true || confirm === "1") prefs.confirm = true;
   else if (confirm === false || confirm === "0") prefs.confirm = false;
+  try {
+    takeShelf(JSON.parse(keep.get("lasttap.list") || "null"));
+  } catch {
+  }
   localGame = fromDoc(s.local) || freshGame(prefs.size, [seat(), seat()], "playing");
   localGame.seats = [seat(), seat()];
   if (localGame.status === "waiting") localGame.status = "playing";
